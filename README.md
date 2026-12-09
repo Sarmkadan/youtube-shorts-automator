@@ -330,6 +330,94 @@ The app's DI setup registers the repositories and `IApiCredentialService`, but n
 | Invalid credentials | `CredentialException` ("Invalid credential: Access token is required", "Credentials are invalid or expired", "No valid YouTube credentials found") or `OAuthTokenExpiredException` ("OAuth refresh token has expired; re-authorization required.") | Get new tokens and update the environment variables. Mark or delete the stale `ApiCredential` row, because the example creates a new one only when `GetActiveCredentialAsync` returns `null`. `VideoUploader` retries these exceptions, so expect a few seconds of delay before the error surfaces. |
 | File too large | `ValidateForUploadAsync` returns `File size exceeds 4GB limit`. `Video.Validate()` returns `File size exceeds maximum limit of 4GB`. | `UploadWithRetryAsync` does not check file size, so call `ValidateForUploadAsync` first, as the example does. Re-export the Short at a lower bitrate or re-run the pipeline. A 60-second Short should never reach 4 GB, so a file this size is usually the wrong file. |
 
+## Scheduling workflow (web API)
+
+This section describes how to queue Shorts for later publishing with `ScheduleManager`, and how the queue is dispatched. It applies to the web API in the repository root (namespace `YouTubeShortsAutomator`). The upload itself still goes through `VideoUploader`, so the simulated YouTube limits described above apply here too.
+
+### Concepts
+
+| Type | Role |
+|------|------|
+| `UploadSchedule` | A recurring schedule owned by a user. It holds the name, `Frequency`, `ScheduledTime`, `TimeZoneId`, and the `IsActive` flag. |
+| `ScheduledUpload` | One queue entry: a video, a `ScheduledFor` time in UTC, and a `Status`. |
+| `ScheduledUploadStatus` | `Pending` → `InProgress` → `Completed` or `Failed`. `Skipped` is defined but nothing in `ScheduleManager` sets it. |
+| `ScheduleManager` | Queues entries, dispatches due entries, pauses and resumes schedules, and returns summary counts. |
+| `IScheduleRepository` | Persists schedules and queue entries. `ScheduleManager` reads and writes through it. |
+
+### Workflow
+
+1. **Create and validate the schedule.** Call `schedule.Validate()` before saving. It returns `(IsValid, Errors)` and checks the name length, the weekly day of week, the monthly day of month, and that `TimeZoneId` resolves. Then save it with `IScheduleRepository.AddAsync`.
+2. **Queue videos.** Call `EnqueueUploadAsync(scheduleId, videoId, publishAtUtc)` for each video. Pass the publish time in UTC. The method rejects a second entry for the same video (`DUPLICATE_SCHEDULE_ENTRY`) and a second entry at the same exact time (`SCHEDULE_OVERLAP`). Entries with status `Failed` or `Skipped` do not block either check, so a failed video can be queued again.
+3. **Dispatch on a timer.** Call `ProcessDueSchedulesAsync()` from a background worker or timer, for example every minute. Each call uploads every `Pending` entry whose time has arrived, for active schedules only, and returns how many uploads completed. Entries are uploaded in time order, and each one is saved as `InProgress` before the upload starts, so a restart cannot upload the same entry twice. A failed upload is marked `Failed` with its error message and is not retried by this method. Requeue it manually if needed.
+4. **Pause and resume.** `PauseScheduleAsync(scheduleId)` stops dispatch for that schedule. Its queued entries remain `Pending` and are dispatched after `ResumeScheduleAsync(scheduleId)`.
+5. **Monitor.** `GetSummaryAsync()` returns the total, active, and paused schedule counts, plus the number of active schedules that have an entry that is due.
+
+```csharp
+var scheduleManager = sp.GetRequiredService<ScheduleManager>();
+var schedules = sp.GetRequiredService<IScheduleRepository>();
+
+// 1. Create and validate a weekly schedule in Europe/Kyiv
+var weekly = new UploadSchedule
+{
+    Id = Guid.NewGuid(),
+    UserId = user.Id,
+    ScheduleName = "Weekly Shorts",
+    Frequency = ScheduleFrequency.Weekly,
+    DayOfWeek = DayOfWeek.Friday,
+    ScheduledTime = new TimeOnly(18, 30),
+    TimeZoneId = "Europe/Kyiv",
+    IsActive = true,
+    CreatedAt = DateTime.UtcNow
+};
+
+var (isValid, errors) = weekly.Validate();
+if (!isValid)
+    throw new InvalidOperationException(string.Join("; ", errors));
+
+await schedules.AddAsync(weekly);
+
+// 2. Queue a video for 18:30 Kyiv time on the next Friday, converted to UTC
+var nextFriday = DateTime.UtcNow.Date.AddDays(((int)DayOfWeek.Friday - (int)DateTime.UtcNow.DayOfWeek + 7) % 7 + 7);
+var publishAtUtc = TimeZoneInfo.ConvertTimeToUtc(
+    nextFriday.Add(new TimeSpan(18, 30, 0)),
+    TimeZoneInfo.FindSystemTimeZoneById("Europe/Kyiv"));
+
+var entry = await scheduleManager.EnqueueUploadAsync(weekly.Id, scheduled.Id, publishAtUtc);
+Console.WriteLine($"Queued {entry.VideoId} for {entry.ScheduledFor:O} (UTC), status {entry.Status}");
+
+// 3. Called from a timer or worker. Returns the number of uploads that completed in this call.
+var completed = await scheduleManager.ProcessDueSchedulesAsync();
+
+// 4. Pause and resume
+await scheduleManager.PauseScheduleAsync(weekly.Id);
+await scheduleManager.ResumeScheduleAsync(weekly.Id);
+
+// 5. Summary
+var summary = await scheduleManager.GetSummaryAsync();
+Console.WriteLine($"Total {summary.TotalSchedules}, active {summary.ActiveSchedules}, " +
+                  $"paused {summary.PausedSchedules}, overdue {summary.OverdueSchedules}");
+```
+
+`scheduled` is the Short saved by the example earlier in this section. Any saved `Video` works here.
+
+### Time zones
+
+- **Queue times and dispatch are UTC.** `EnqueueUploadAsync` stores the `DateTime` exactly as given and ignores `DateTime.Kind`. Pass UTC, converting a local or zone time first, as the Friday example does. Dispatch compares each entry's `ScheduledFor` with the current UTC time.
+- **`TimeZoneId` does not change dispatch.** An entry queued for 18:30 UTC is dispatched at 18:30 UTC, whatever the schedule's `TimeZoneId` says.
+- **`TimeZoneId` is used for `NextScheduledTime` only.** `ResumeScheduleAsync` and each dispatched upload recalculate `NextScheduledTime` from `ScheduledTime`, `Frequency`, and `TimeZoneId`. That value is a wall-clock time in the schedule's zone, not a UTC instant, so do not compare it with `DateTime.UtcNow`. Treat it as informational until this is changed in code.
+- **Time comes from `TimeProvider`.** `ScheduleManager` takes an optional `TimeProvider` in its constructor. Pass a fake provider in tests to control "now" without waiting.
+- **Overlap uses exact equality.** Two publish times count as the same slot only if they are identical `DateTime` values. Entries one second apart are both accepted.
+
+### Common errors
+
+| Error | Where it comes from | What to do |
+|-------|---------------------|------------|
+| `ResourceNotFoundException` ("Schedule not found") | `EnqueueUploadAsync` | Check the schedule ID and that the schedule was saved. |
+| `DomainException` with code `DUPLICATE_SCHEDULE_ENTRY` | `EnqueueUploadAsync` | The video already has a `Pending`, `InProgress`, or `Completed` entry in this schedule. Use a different video, or wait for the existing entry to finish. |
+| `DomainException` with code `SCHEDULE_OVERLAP` | `EnqueueUploadAsync` | Another `Pending` or `InProgress` entry uses this exact time. Choose a different time. |
+| `TimeZoneNotFoundException` | `ResumeScheduleAsync` | The schedule's `TimeZoneId` is not a valid zone on this host. Correct it. `Validate()` reports the same problem. |
+| `Failed` entry after `ProcessDueSchedulesAsync` | `ScheduledUpload.ExecutionError` | Read the error, fix the cause (for example, credentials or the file), then queue the video again. `Failed` entries do not block a new `EnqueueUploadAsync` for the same video. |
+
 ## FileSystemUtility
 
 `FileSystemUtility` provides static methods for common file system operations, such as ensuring directories exist, validating video files, reading and writing files, and managing directories.
