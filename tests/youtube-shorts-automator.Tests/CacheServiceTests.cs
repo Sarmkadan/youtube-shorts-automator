@@ -5,8 +5,11 @@
 
 using FluentAssertions;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using YouTubeShortsAutomator.Caching;
+using YouTubeShortsAutomator.Extensions;
 
 namespace YouTubeShortAutomator.Tests;
 
@@ -122,6 +125,68 @@ public class CacheServiceTests : IDisposable
 
         (await _service.GetAsync<string>("async")).Should().BeNull();
         _service.Exists("async").Should().BeFalse();
+    }
+
+    [Fact]
+    public void RegisteredCacheService_IsSharedAcrossScopes_AndRemoveByPatternSeesKeysFromOtherScopes()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddApplicationServices();
+        using var provider = services.BuildServiceProvider();
+
+        using var writerScope = provider.CreateScope();
+        using var removerScope = provider.CreateScope();
+
+        var writer = writerScope.ServiceProvider.GetRequiredService<ICacheService>();
+        var remover = removerScope.ServiceProvider.GetRequiredService<ICacheService>();
+
+        remover.Should().BeSameAs(writer);
+
+        writer.Set("webhook:abc", "registration");
+        writer.Exists("webhook:abc").Should().BeTrue();
+
+        remover.RemoveByPattern("webhook:");
+
+        remover.Exists("webhook:abc").Should().BeFalse();
+        writer.Get<string>("webhook:abc").Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Set_AndRemoveByPattern_RunConcurrently_DoNotThrowAndLeaveNoTrackedKeys()
+    {
+        const int workers = 8;
+        const int iterations = 500;
+
+        var tasks = Enumerable.Range(0, workers).Select(worker => Task.Run(() =>
+        {
+            for (var i = 0; i < iterations; i++)
+            {
+                _service.Set($"race:{worker}:{i}", i);
+                _service.Exists($"race:{worker}:{i}");
+                _service.Get<int>($"race:{worker}:{i}");
+
+                if (i % 25 == 0)
+                {
+                    _service.RemoveByPattern("race:");
+                }
+            }
+        })).ToArray();
+
+        var act = async () => await Task.WhenAll(tasks);
+
+        await act.Should().NotThrowAsync();
+
+        // Every key that survived the race must still be tracked so a final pattern removal clears it.
+        _service.RemoveByPattern("race:");
+
+        for (var worker = 0; worker < workers; worker++)
+        {
+            for (var i = 0; i < iterations; i++)
+            {
+                _service.Exists($"race:{worker}:{i}").Should().BeFalse();
+            }
+        }
     }
 
     public void Dispose()

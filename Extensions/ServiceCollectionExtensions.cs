@@ -22,7 +22,7 @@ public static class ServiceCollectionExtensions
     {
         // Caching services
         services.AddMemoryCache();
-        services.AddScoped<ICacheService, CacheService>();
+        services.AddSingleton<ICacheService, CacheService>();
 
         // Formatters
         services.AddSingleton<JsonResponseFormatter>();
