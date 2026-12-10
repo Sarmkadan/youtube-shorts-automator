@@ -5,6 +5,7 @@
 
 using System.Collections.Frozen;
 using System.Diagnostics;
+using System.Globalization;
 
 namespace YouTubeShortsAutomator.Integration;
 
@@ -24,16 +25,17 @@ public sealed class FFmpegWrapper : IFFmpegWrapper
     // FrozenDictionary provides O(1) lookup with no locking and is optimised
     // for read-heavy, write-never access patterns.  OrdinalIgnoreCase means
     // profile names never need .ToLowerInvariant() before the lookup.
-    private static readonly FrozenDictionary<string, string> ProfileOptions =
-        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    // Option strings are tokenised once here so each encode passes them as discrete argv entries.
+    private static readonly FrozenDictionary<string, string[]> ProfileOptions =
+        new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
         {
-            ["hq"]       = "-c:v libx264 -preset medium -crf 23 -c:a aac -b:a 192k",
-            ["standard"] = "-c:v libx264 -preset medium -crf 28 -c:a aac -b:a 128k",
-            ["mobile"]   = "-c:v libx264 -preset fast   -crf 32 -c:a aac -b:a 96k",
+            ["hq"]       = SplitOptions("-c:v libx264 -preset medium -crf 23 -c:a aac -b:a 192k"),
+            ["standard"] = SplitOptions("-c:v libx264 -preset medium -crf 28 -c:a aac -b:a 128k"),
+            ["mobile"]   = SplitOptions("-c:v libx264 -preset fast   -crf 32 -c:a aac -b:a 96k"),
         }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
 
-    private const string DefaultProfileOptions =
-        "-c:v libx264 -preset medium -crf 28 -c:a aac -b:a 128k";
+    private static readonly string[] DefaultProfileOptions =
+        SplitOptions("-c:v libx264 -preset medium -crf 28 -c:a aac -b:a 128k");
 
     private readonly string _ffmpegPath;
     private readonly string _ffprobePath;
@@ -138,7 +140,14 @@ public sealed class FFmpegWrapper : IFFmpegWrapper
 
         try
         {
-            var args = $"-ss {secondsOffset} -i \"{videoPath}\" -vf \"scale=1280:720\" -vframes 1 \"{outputPath}\"";
+            string[] args =
+            [
+                "-ss", secondsOffset.ToString(CultureInfo.InvariantCulture),
+                "-i", videoPath,
+                "-vf", "scale=1280:720",
+                "-vframes", "1",
+                outputPath
+            ];
             _logger.LogInformation("Extracting thumbnail from video: {VideoPath}", videoPath);
 
             var result = await ExecuteFFmpegAsync(_ffmpegPath, args, cancellationToken);
@@ -151,11 +160,17 @@ public sealed class FFmpegWrapper : IFFmpegWrapper
         }
     }
 
-    private static string BuildEncodingArguments(string inputPath, string outputPath, string profile)
+    private static IReadOnlyList<string> BuildEncodingArguments(string inputPath, string outputPath, string profile)
     {
         var opts = ProfileOptions.GetValueOrDefault(profile, DefaultProfileOptions);
-        return $"-i \"{inputPath}\" {opts} \"{outputPath}\"";
+        var arguments = new List<string> { "-i", inputPath };
+        arguments.AddRange(opts);
+        arguments.Add(outputPath);
+        return arguments;
     }
+
+    private static string[] SplitOptions(string options) =>
+        options.Split(' ', StringSplitOptions.RemoveEmptyEntries);
 
     private bool OutputDirectoryExists(string outputPath, string operation)
     {
@@ -181,19 +196,24 @@ public sealed class FFmpegWrapper : IFFmpegWrapper
         return false;
     }
 
-    private async Task<bool> ExecuteFFmpegAsync(string executable, string arguments, CancellationToken cancellationToken = default)
+    private async Task<bool> ExecuteFFmpegAsync(string executable, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
     {
-        // -nostdin prevents FFmpeg from blocking on stdin when a stream (e.g. audio) is absent.
         var processInfo = new ProcessStartInfo
         {
             FileName = executable,
-            Arguments = $"-nostdin {arguments}",
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             RedirectStandardInput = true,
             CreateNoWindow = true
         };
+
+        // -nostdin prevents FFmpeg from blocking on stdin when a stream (e.g. audio) is absent.
+        processInfo.ArgumentList.Add("-nostdin");
+        foreach (var argument in arguments)
+        {
+            processInfo.ArgumentList.Add(argument);
+        }
 
         try
         {
@@ -233,7 +253,7 @@ public sealed class FFmpegWrapper : IFFmpegWrapper
         }
     }
 
-    private async Task WaitForFFmpegExitAsync(Process process, string arguments, CancellationToken cancellationToken)
+    private async Task WaitForFFmpegExitAsync(Process process, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
         using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(_timeoutSeconds));
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
@@ -247,7 +267,7 @@ public sealed class FFmpegWrapper : IFFmpegWrapper
             TryKillProcessTree(process);
             _logger.LogError(
                 "FFmpeg process timed out after {Timeout}s and was terminated. Arguments: {Args}",
-                _timeoutSeconds, arguments);
+                _timeoutSeconds, string.Join(' ', arguments));
             throw new TimeoutException(
                 $"FFmpeg timed out after {_timeoutSeconds} seconds. " +
                 "The input video may be missing an audio or video stream.");
