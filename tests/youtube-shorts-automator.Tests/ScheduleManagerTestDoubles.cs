@@ -37,7 +37,10 @@ internal sealed class RecordingVideoUploader : IVideoUploader
 
     public void FailFor(Guid videoId) => _failingVideos.Add(videoId);
 
-    public async Task<UploadResult> UploadWithRetryAsync(Guid videoId, Guid userId)
+    public async Task<UploadResult> UploadWithRetryAsync(
+        Guid videoId,
+        Guid userId,
+        CancellationToken cancellationToken = default)
     {
         UploadedVideoIds.Add(videoId);
         await Task.Yield();
@@ -47,6 +50,39 @@ internal sealed class RecordingVideoUploader : IVideoUploader
             throw new UploadException("Simulated YouTube failure");
         }
 
+        return new UploadResult { VideoId = videoId, Status = UploadStatus.Completed };
+    }
+}
+
+/// <summary>
+/// Upload double that cancels the given source while the first upload is in flight, then waits on the upload token
+/// so the upload is interrupted. Later uploads complete and are recorded.
+/// </summary>
+internal sealed class CancelDuringFirstUploadVideoUploader : IVideoUploader
+{
+    private readonly CancellationTokenSource _cancellation;
+    private bool _firstUploadStarted;
+
+    public CancelDuringFirstUploadVideoUploader(CancellationTokenSource cancellation)
+    {
+        _cancellation = cancellation;
+    }
+
+    public List<Guid> UploadedVideoIds { get; } = new();
+
+    public async Task<UploadResult> UploadWithRetryAsync(
+        Guid videoId,
+        Guid userId,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_firstUploadStarted)
+        {
+            _firstUploadStarted = true;
+            _cancellation.Cancel();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+        }
+
+        UploadedVideoIds.Add(videoId);
         return new UploadResult { VideoId = videoId, Status = UploadStatus.Completed };
     }
 }

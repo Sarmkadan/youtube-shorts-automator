@@ -51,8 +51,12 @@ public sealed class VideoUploader : IVideoUploader
     /// </summary>
     /// <param name="videoId">The video to upload</param>
     /// <param name="userId">The owning user</param>
+    /// <param name="cancellationToken">Cancels the wait between retry attempts. An attempt already in flight is not interrupted by it.</param>
     /// <returns>The upload result</returns>
-    public async Task<UploadResult> UploadWithRetryAsync(Guid videoId, Guid userId)
+    public async Task<UploadResult> UploadWithRetryAsync(
+        Guid videoId,
+        Guid userId,
+        CancellationToken cancellationToken = default)
     {
         _logger.LogInformation("Starting upload with retry for video {VideoId}", videoId);
 
@@ -84,7 +88,7 @@ public sealed class VideoUploader : IVideoUploader
                 }
 
                 var delay = TimeSpan.FromSeconds(Math.Pow(2, attempt));
-                await Task.Delay(delay);
+                await Task.Delay(delay, cancellationToken);
             }
         }
 

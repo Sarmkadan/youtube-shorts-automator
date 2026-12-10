@@ -176,6 +176,42 @@ public class ScheduleManagerIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task ProcessDueSchedulesAsync_CancelledDuringUpload_RequeuesEntryAndUploadsItOnNextRun()
+    {
+        await SeedScheduleAsync();
+        using var cancellation = new CancellationTokenSource();
+        var uploader = new CancelDuringFirstUploadVideoUploader(cancellation);
+        var video = Guid.NewGuid();
+
+        await using (var context = CreateContext())
+        {
+            var manager = CreateManager(context, uploader);
+            await manager.EnqueueUploadAsync(_scheduleId, video, Start.AddHours(1).UtcDateTime);
+
+            _clock.Advance(TimeSpan.FromHours(2));
+            (await manager.ProcessDueSchedulesAsync(cancellation.Token)).Should().Be(0);
+        }
+
+        await using (var verification = CreateContext())
+        {
+            var persisted = await new ScheduleRepository(verification, NullLogger<ScheduleRepository>.Instance)
+                .GetByIdWithUploadsAsync(_scheduleId);
+
+            persisted!.ScheduledUploads.Should().ContainSingle()
+                .Which.Status.Should().Be(ScheduledUploadStatus.Pending);
+            persisted.ScheduledUploads.Single().ExecutedAt.Should().BeNull();
+            persisted.ScheduledUploads.Single().ExecutionError.Should().BeNull();
+            persisted.TotalExecutions.Should().Be(0);
+        }
+
+        await using var secondSession = CreateContext();
+        var nextRun = CreateManager(secondSession, uploader);
+
+        (await nextRun.ProcessDueSchedulesAsync()).Should().Be(1);
+        uploader.UploadedVideoIds.Should().Equal(video);
+    }
+
+    [Fact]
     public async Task EnqueueUploadAsync_RejectsSameVideoTwiceInSchedule()
     {
         await SeedScheduleAsync();

@@ -12,5 +12,5 @@ namespace YouTubeShortsAutomator.Application.Services;
 /// </summary>
 public interface IVideoUploader
 {
-    Task<UploadResult> UploadWithRetryAsync(Guid videoId, Guid userId);
+    Task<UploadResult> UploadWithRetryAsync(Guid videoId, Guid userId, CancellationToken cancellationToken = default);
 }

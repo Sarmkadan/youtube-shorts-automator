@@ -128,7 +128,9 @@ public sealed class ScheduleManager
     /// <para>
     /// Failures are contained. An exception from one schedule is logged and the remaining schedules still run. An
     /// exception from one upload is recorded on that entry and the remaining uploads still run. Cancellation stops
-    /// the loop between items and returns the count so far. It does not throw <see cref="OperationCanceledException"/>.
+    /// the loop between items and returns the count so far. An upload interrupted by cancellation is returned to
+    /// <see cref="ScheduledUploadStatus.Pending"/> and is not recorded as an execution. It does not throw
+    /// <see cref="OperationCanceledException"/>.
     /// Only a failure to load the active schedules propagates to the caller, and the repository's exception is
     /// passed through unchanged.
     /// </para>
@@ -160,7 +162,11 @@ public sealed class ScheduleManager
 
             try
             {
-                executed += await ExecuteDueUploadsAsync(schedule, now, cancellationToken);
+                await ExecuteDueUploadsAsync(schedule, now, cancellationToken, () => executed++);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                break;
             }
             catch (Exception ex)
             {
@@ -281,7 +287,11 @@ public sealed class ScheduleManager
     private static bool HasDispatchableUploads(UploadSchedule schedule, DateTime now) =>
         schedule.ScheduledUploads.Any(u => IsDispatchable(u, now));
 
-    private async Task<int> ExecuteDueUploadsAsync(UploadSchedule schedule, DateTime now, CancellationToken cancellationToken)
+    private async Task ExecuteDueUploadsAsync(
+        UploadSchedule schedule,
+        DateTime now,
+        CancellationToken cancellationToken,
+        Action onUploadCompleted)
     {
         _logger.LogInformation("Executing due uploads for schedule {ScheduleId} ({Name})",
             schedule.Id, schedule.ScheduleName);
@@ -290,8 +300,6 @@ public sealed class ScheduleManager
             .Where(u => IsDispatchable(u, now))
             .OrderBy(u => u.ScheduledFor)
             .ToList();
-
-        var completed = 0;
 
         foreach (var upload in dueUploads)
         {
@@ -306,10 +314,19 @@ public sealed class ScheduleManager
 
             try
             {
-                await _videoUploader.UploadWithRetryAsync(upload.VideoId!.Value, schedule.UserId);
+                await _videoUploader.UploadWithRetryAsync(upload.VideoId!.Value, schedule.UserId, cancellationToken);
                 upload.Status = ScheduledUploadStatus.Completed;
                 upload.ExecutedAt = UtcNow();
-                completed++;
+                onUploadCompleted();
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // Shutdown is not an upload failure: return the entry to the queue so it is retried on the next run
+                _logger.LogInformation("Upload of video {VideoId} from schedule {ScheduleId} cancelled; re-queued",
+                    upload.VideoId, schedule.Id);
+                upload.Status = ScheduledUploadStatus.Pending;
+                await _scheduleRepository.UpdateAsync(schedule);
+                throw;
             }
             catch (Exception ex)
             {
@@ -322,8 +339,6 @@ public sealed class ScheduleManager
             schedule.RecordExecution(now);
             await _scheduleRepository.UpdateAsync(schedule);
         }
-
-        return completed;
     }
 }
 
