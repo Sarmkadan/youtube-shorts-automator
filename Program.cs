@@ -3,6 +3,7 @@
 // CTO & Software Architect
 // =============================================================================
 
+using Microsoft.AspNetCore.HttpOverrides;
 using Serilog;
 using YouTubeShortsAutomator.Configuration;
 using YouTubeShortsAutomator.Extensions;
@@ -44,9 +45,12 @@ try
     builder.Services.AddUploadScheduleAnalyticsOptions(builder.Configuration);
 
     // Configure rate limiting
+    var trustForwardedHeaders = builder.Configuration.GetValue<bool>(
+        AppDefaults.RateLimitTrustForwardedHeadersKey, AppDefaults.DefaultRateLimitTrustForwardedHeaders);
     builder.Services.AddRateLimitingOptions(
         requestsPerWindow: builder.Configuration.GetValue<int>(AppDefaults.RateLimitRequestsKey, AppDefaults.DefaultRateLimitRequests),
-        windowSizeSeconds: builder.Configuration.GetValue<int>(AppDefaults.RateLimitWindowSizeKey, AppDefaults.DefaultRateLimitWindowSizeSeconds)
+        windowSizeSeconds: builder.Configuration.GetValue<int>(AppDefaults.RateLimitWindowSizeKey, AppDefaults.DefaultRateLimitWindowSizeSeconds),
+        trustForwardedHeaders: trustForwardedHeaders
     );
 
     var app = builder.Build();
@@ -56,6 +60,15 @@ try
     {
         app.UseSwagger();
         app.UseSwaggerUI();
+    }
+
+    // Rewrite RemoteIpAddress from X-Forwarded-For only when explicitly enabled; must run before the rate limiter
+    if (trustForwardedHeaders)
+    {
+        app.UseForwardedHeaders(new ForwardedHeadersOptions
+        {
+            ForwardedHeaders = ForwardedHeaders.XForwardedFor
+        });
     }
 
     // Apply custom middleware
@@ -93,4 +106,6 @@ static class AppDefaults
     public const int DefaultRateLimitRequests = 100;
     public const string RateLimitWindowSizeKey = "RateLimit:WindowSizeSeconds";
     public const int DefaultRateLimitWindowSizeSeconds = 60;
+    public const string RateLimitTrustForwardedHeadersKey = "RateLimit:TrustForwardedHeaders";
+    public const bool DefaultRateLimitTrustForwardedHeaders = false;
 }

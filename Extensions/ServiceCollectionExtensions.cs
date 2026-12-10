@@ -59,12 +59,14 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddRateLimitingOptions(
         this IServiceCollection services,
         int requestsPerWindow = 100,
-        int windowSizeSeconds = 60)
+        int windowSizeSeconds = 60,
+        bool trustForwardedHeaders = false)
     {
         var options = new RateLimitingOptions
         {
             RequestsPerWindow = requestsPerWindow,
-            WindowSizeSeconds = windowSizeSeconds
+            WindowSizeSeconds = windowSizeSeconds,
+            TrustForwardedHeaders = trustForwardedHeaders
         };
 
         services.AddSingleton(options);
