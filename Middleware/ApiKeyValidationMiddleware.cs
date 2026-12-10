@@ -4,6 +4,8 @@
 // =============================================================================
 
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace YouTubeShortsAutomator.Middleware;
 
@@ -15,7 +17,7 @@ public sealed class ApiKeyValidationMiddleware
 {
     private readonly RequestDelegate _next;
     private readonly ILogger<ApiKeyValidationMiddleware> _logger;
-    private readonly string _validApiKey;
+    private readonly byte[] _validApiKeyHash;
     private readonly string[] _excludedPaths;
 
     public ApiKeyValidationMiddleware(
@@ -25,7 +27,8 @@ public sealed class ApiKeyValidationMiddleware
     {
         _next = next;
         _logger = logger;
-        _validApiKey = configuration.GetValue<string>("ApiSettings:ApiKey") ?? throw new InvalidOperationException("API key not configured");
+        var validApiKey = configuration.GetValue<string>("ApiSettings:ApiKey") ?? throw new InvalidOperationException("API key not configured");
+        _validApiKeyHash = SHA256.HashData(Encoding.UTF8.GetBytes(validApiKey));
         _excludedPaths = configuration.GetSection("ApiSettings:ExcludedPaths").Get<string[]>() ?? Array.Empty<string>();
     }
 
@@ -79,7 +82,10 @@ public sealed class ApiKeyValidationMiddleware
 
     private bool IsValidApiKey(string apiKey)
     {
-        return apiKey.Equals(_validApiKey, StringComparison.Ordinal);
+        // Hash both sides so the comparison runs over fixed-length digests in constant time,
+        // without leaking the key length or how many leading characters matched.
+        var providedKeyHash = SHA256.HashData(Encoding.UTF8.GetBytes(apiKey));
+        return CryptographicOperations.FixedTimeEquals(providedKeyHash, _validApiKeyHash);
     }
 
     private bool IsPathExcluded(PathString path)
