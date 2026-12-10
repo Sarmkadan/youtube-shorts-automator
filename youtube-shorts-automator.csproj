@@ -43,6 +43,8 @@
     <!-- Patch transitive JWT packages (GHSA-59j7-ghrg-fj52, NU1902) pulled in by Google.Apis.Auth.AspNetCore3. -->
     <PackageReference Include="System.IdentityModel.Tokens.Jwt" Version="8.23.0" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.23.0" />
+    <!-- Patch transitive Microsoft.Bcl.Cryptography (GHSA-jhxf-6qff-p2jg, NU1903) pulled in by Microsoft.IdentityModel.Tokens. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
   <PropertyGroup>
