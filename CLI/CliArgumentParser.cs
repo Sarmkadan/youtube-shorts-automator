@@ -48,6 +48,12 @@ public sealed class CliArgumentParser
             return false;
         }
 
+        if (command == "--version" || command == "-v")
+        {
+            Console.WriteLine("YouTube Shorts Automator v1.0");
+            return false;
+        }
+
         if (!_commands.TryGetValue(command, out var cliCommand))
         {
             Console.WriteLine($"Unknown command: {command}");
@@ -58,21 +64,31 @@ public sealed class CliArgumentParser
         result.Command = command;
 
         // Parse remaining arguments
+        var endOfOptions = false;
+
         for (int i = 1; i < args.Length; i++)
         {
             var arg = args[i];
 
-            if (arg.StartsWith("--"))
+            if (endOfOptions)
             {
-                var parts = arg.Substring(2).Split('=');
+                result.PositionalArguments.Add(arg);
+            }
+            else if (arg == "--")
+            {
+                endOfOptions = true;
+            }
+            else if (arg.StartsWith("--"))
+            {
+                var parts = arg.Substring(2).Split('=', 2);
                 var key = parts[0];
-                var value = parts.Length > 1 ? parts[1] : (i + 1 < args.Length ? args[++i] : "true");
+                var value = parts.Length > 1 ? parts[1] : TakeValue(args, ref i);
                 result.Options[key] = value;
             }
             else if (arg.StartsWith("-"))
             {
                 var key = arg.Substring(1);
-                var value = i + 1 < args.Length ? args[++i] : "true";
+                var value = TakeValue(args, ref i);
                 result.Options[key] = value;
             }
             else
@@ -82,6 +98,26 @@ public sealed class CliArgumentParser
         }
 
         return ValidateArguments(result, cliCommand);
+    }
+
+    /// <summary>
+    /// Consumes the token after an option as its value. A token starting with '-' is never a value,
+    /// so a flag followed by another option is stored as "true" and the next option is left intact.
+    /// </summary>
+    /// <param name="args">All command-line arguments</param>
+    /// <param name="index">Index of the option; advanced past the value when one is consumed</param>
+    /// <returns>The consumed value, or "true" when no value follows</returns>
+    private static string TakeValue(string[] args, ref int index)
+    {
+        var next = index + 1;
+
+        if (next < args.Length && !args[next].StartsWith("-"))
+        {
+            index = next;
+            return args[next];
+        }
+
+        return "true";
     }
 
     private bool ValidateArguments(ParsedCliArguments args, CliCommand command)
