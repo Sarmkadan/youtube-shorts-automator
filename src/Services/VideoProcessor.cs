@@ -3,6 +3,7 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using Microsoft.Extensions.Logging;
@@ -54,6 +55,7 @@ public sealed class VideoProcessor
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(inputPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (!File.Exists(inputPath))
         {
@@ -69,7 +71,7 @@ public sealed class VideoProcessor
             Directory.CreateDirectory(outputDirectory);
         }
 
-        _logger.LogInformation("Processing {Input} ({Source:F1}s) -> {Output} ({Output:F1}s)",
+        _logger.LogInformation("Processing {Input} ({Source:F1}s) -> {Output} ({OutputSeconds:F1}s)",
             inputPath, sourceSeconds, outputPath, outputSeconds);
 
         var arguments = BuildFFmpegArguments(inputPath, outputPath, outputSeconds);
@@ -144,8 +146,7 @@ public sealed class VideoProcessor
             startInfo.ArgumentList.Add(argument);
         }
 
-        using var process = Process.Start(startInfo)
-            ?? throw new VideoProcessingException($"Failed to start '{fileName}'. Is it installed and on PATH?");
+        using var process = StartProcess(startInfo, fileName);
 
         process.StandardInput.Close();
         var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
@@ -160,12 +161,32 @@ public sealed class VideoProcessor
         catch (OperationCanceledException)
         {
             try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { /* already exited */ }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+
             throw new VideoProcessingException(timeoutCts.IsCancellationRequested
                 ? $"'{fileName}' timed out after {ProcessTimeoutSeconds}s"
                 : $"'{fileName}' was cancelled");
         }
 
         return (process.ExitCode, await stdoutTask, await stderrTask);
+    }
+
+    private static Process StartProcess(ProcessStartInfo startInfo, string fileName)
+    {
+        try
+        {
+            return Process.Start(startInfo)
+                ?? throw new VideoProcessingException($"Failed to start '{fileName}'. Is it installed and on PATH?");
+        }
+        catch (Win32Exception ex)
+        {
+            // Process.Start throws (rather than returning null) when the executable is missing or not runnable.
+            throw new VideoProcessingException($"Failed to start '{fileName}'. Is it installed and on PATH?", ex);
+        }
     }
 
     private static string LastLines(string text, int count = 3)
