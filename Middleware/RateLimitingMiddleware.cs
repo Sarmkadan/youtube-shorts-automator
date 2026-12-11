@@ -110,6 +110,7 @@ public sealed class RateLimitBucket
     private readonly object _sync = new();
     private readonly int _capacity;
     private readonly double _windowSeconds;
+    private readonly TimeProvider _timeProvider;
     private int _tokens;
     private DateTime _lastRefill;
     private DateTime _lastAccessUtc;
@@ -147,12 +148,13 @@ public sealed class RateLimitBucket
     {
     }
 
-    public RateLimitBucket(int capacity, int windowSeconds)
+    public RateLimitBucket(int capacity, int windowSeconds, TimeProvider? timeProvider = null)
     {
         _capacity = capacity;
         _windowSeconds = windowSeconds > 0 ? windowSeconds : 60;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _tokens = capacity;
-        _lastRefill = DateTime.UtcNow;
+        _lastRefill = _timeProvider.GetUtcNow().UtcDateTime;
         _lastAccessUtc = _lastRefill;
     }
 
@@ -175,7 +177,7 @@ public sealed class RateLimitBucket
 
     private void RefillTokens()
     {
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         var timePassed = (now - _lastRefill).TotalSeconds;
 
         if (timePassed >= _windowSeconds)
